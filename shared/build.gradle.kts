@@ -414,6 +414,16 @@ kotlin {
 
                 implementation(libs.koin.core)
 
+                implementation(libs.beatweave.analysis)
+                // Metrolist runs its own model, so BeatWeave's ONNX Runtime and its 28 MB of natives stay out.
+                implementation(
+                    libs.beatweave.learned.beats
+                        .get()
+                        .toString(),
+                ) {
+                    exclude(group = "com.microsoft.onnxruntime")
+                }
+
                 api(libs.androidx.navigation3.runtime)
 
                 api(libs.multiplatform.settings)
@@ -462,15 +472,6 @@ kotlin {
                     compileOnly(libs.sentry)
                     implementation(libs.ktor.client.logging)
                     implementation(libs.ktor.client.cio)
-                    implementation(libs.beatweave.analysis)
-                    // Metrolist runs its own model, so BeatWeave's ONNX Runtime and its 28 MB of natives stay out.
-                    implementation(
-                        libs.beatweave.learned.beats
-                            .get()
-                            .toString(),
-                    ) {
-                        exclude(group = "com.microsoft.onnxruntime")
-                    }
                     implementation(libs.okhttp)
                 }
             }

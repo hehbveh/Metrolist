@@ -7,7 +7,7 @@ componentsResources = "1.13.0"
 # Every Nucleus module must share one version: they all depend on nucleus.core-runtime.
 nucleusframework = "3.0.9"
 kotlin = "2.5.0"
-beatweave = "0.10.0"
+beatweave = "0.10.1"
 compose = "1.13.0"
 androidxComposeAnimation = "1.14.0-alpha03"
 androidxComposeFoundation = "1.14.0-alpha03"

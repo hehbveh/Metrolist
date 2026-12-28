@@ -26,6 +26,7 @@ import com.metrolist.shared.listentogether.ListenTogetherManager
 import com.metrolist.shared.listentogether.ListenTogetherRoomRole
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.ArtistItem
+import com.metrolist.shared.model.BuiltinPlaylist
 import com.metrolist.shared.model.EpisodeItem
 import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.PodcastItem
@@ -57,6 +58,7 @@ import com.metrolist.shared.ui.menu.action
 import com.metrolist.shared.ui.menu.albumMediaMenuModel
 import com.metrolist.shared.ui.menu.artistMediaMenuModel
 import com.metrolist.shared.ui.menu.loadMediaItemSongs
+import com.metrolist.shared.ui.menu.mixingMenuActions
 import com.metrolist.shared.ui.menu.playlistMediaMenuModel
 import com.metrolist.shared.ui.menu.podcastMediaMenuModel
 import com.metrolist.shared.ui.menu.rememberDeleteUploadAction
@@ -318,18 +320,23 @@ internal fun MobileItemMenu(
                                 }
                             },
                         additionalActions =
-                            if (!canEditPlaylist && !item.id.startsWith("auto:")) {
-                                listOf(
-                                    action(
-                                        MetrolistIcons.Outlined.Edit,
-                                        stringResource(Res.string.edit_playlist_cover),
-                                        onDismiss,
-                                        { onEditPlaylist(item) },
-                                    ),
-                                )
+                            if (!item.id.startsWith("auto:") || item.id == BuiltinPlaylist.LIKED.id) {
+                                mixingMenuActions(item.id)
                             } else {
                                 emptyList()
-                            },
+                            } +
+                                if (!canEditPlaylist && !item.id.startsWith("auto:")) {
+                                    listOf(
+                                        action(
+                                            MetrolistIcons.Outlined.Edit,
+                                            stringResource(Res.string.edit_playlist_cover),
+                                            onDismiss,
+                                            { onEditPlaylist(item) },
+                                        ),
+                                    )
+                                } else {
+                                    emptyList()
+                                },
                     ),
             )
         }

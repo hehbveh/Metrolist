@@ -1,5 +1,6 @@
 package com.metrolist.shared.playback
 
+import com.metrolist.shared.playback.automix.AutomixTransition
 import com.metrolist.shared.storage.IosPlaybackCapture
 import com.metrolist.shared.storage.iosAudioFileExtension
 import com.metrolist.shared.youtube.playback.PlaybackResource
@@ -43,6 +44,7 @@ import platform.posix.fopen
 import platform.posix.fseek
 import platform.posix.fwrite
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 internal const val IOS_CROSSFADE_BRIDGE_SAMPLE_RATE = 48_000
 private const val BRIDGE_CHANNELS = 2
@@ -50,6 +52,7 @@ private const val BRIDGE_BYTES_PER_FRAME = BRIDGE_CHANNELS * Float.SIZE_BYTES
 
 // WAVE_FORMAT_IEEE_FLOAT: the mix can exceed full scale, and the audio tap's preamp may still bring it back down.
 private const val BRIDGE_WAV_FORMAT_FLOAT = 3L
+private const val MAX_SONG_SECONDS = 24 * 60 * 60.0
 private const val BRIDGE_FILE_PREFIX = "crossfade-"
 private const val BRIDGE_FREE_SPACE_RESERVE_BYTES = 512L * 1024L * 1024L
 
@@ -132,15 +135,36 @@ private suspend fun <T> withLocalAudio(
     }
 }
 
-/**
- * Decodes [url] to interleaved stereo float PCM and passes each buffer to [onSamples] with the media time of the first
- * decoded frame. Returns false when decoding fails or [onSamples] rejects a buffer.
- */
-@OptIn(ExperimentalForeignApi::class)
 private suspend fun decodePcm(
     url: NSURL,
     fromSeconds: Double,
     maxSeconds: Double?,
+    onSamples: (startSeconds: Double, samples: FloatArray, count: Int) -> Boolean,
+): Boolean {
+    val context = currentCoroutineContext()
+    return readIosAudio(
+        url,
+        fromSeconds,
+        maxSeconds,
+        IOS_CROSSFADE_BRIDGE_SAMPLE_RATE,
+        BRIDGE_CHANNELS,
+        { context.ensureActive() },
+        onSamples,
+    )
+}
+
+/**
+ * Decodes [url] to interleaved float PCM and passes each buffer to [onSamples] with the media time of the first decoded
+ * frame. Returns false when decoding fails or [onSamples] rejects a buffer. [checkActive] throws to stop early.
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal fun readIosAudio(
+    url: NSURL,
+    fromSeconds: Double,
+    maxSeconds: Double?,
+    sampleRate: Int,
+    channels: Int,
+    checkActive: () -> Unit,
     onSamples: (startSeconds: Double, samples: FloatArray, count: Int) -> Boolean,
 ): Boolean {
     val asset = AVURLAsset(uRL = url, options = null)
@@ -149,8 +173,8 @@ private suspend fun decodePcm(
     if (maxSeconds != null) {
         reader.timeRange =
             CMTimeRangeMake(
-                CMTimeMakeWithSeconds(fromSeconds, IOS_CROSSFADE_BRIDGE_SAMPLE_RATE),
-                CMTimeMakeWithSeconds(maxSeconds, IOS_CROSSFADE_BRIDGE_SAMPLE_RATE),
+                CMTimeMakeWithSeconds(fromSeconds, sampleRate),
+                CMTimeMakeWithSeconds(maxSeconds, sampleRate),
             )
     }
     val output =
@@ -159,8 +183,8 @@ private suspend fun decodePcm(
             outputSettings =
                 mapOf(
                     "AVFormatIDKey" to kAudioFormatLinearPCM,
-                    "AVSampleRateKey" to IOS_CROSSFADE_BRIDGE_SAMPLE_RATE,
-                    "AVNumberOfChannelsKey" to BRIDGE_CHANNELS,
+                    "AVSampleRateKey" to sampleRate,
+                    "AVNumberOfChannelsKey" to channels,
                     "AVLinearPCMBitDepthKey" to 32,
                     "AVLinearPCMIsBigEndianKey" to false,
                     "AVLinearPCMIsFloatKey" to true,
@@ -174,13 +198,13 @@ private suspend fun decodePcm(
     var startSeconds = Double.NaN
     try {
         while (reader.status == AVAssetReaderStatusReading) {
-            currentCoroutineContext().ensureActive()
+            checkActive()
             val sampleBuffer = output.copyNextSampleBuffer() ?: break
             try {
                 if (startSeconds.isNaN()) startSeconds = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
                 if (!startSeconds.isFinite()) return false
                 val blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) ?: return false
-                val count = (CMBlockBufferGetDataLength(blockBuffer).toInt() / Float.SIZE_BYTES).let { it - it % BRIDGE_CHANNELS }
+                val count = (CMBlockBufferGetDataLength(blockBuffer).toInt() / Float.SIZE_BYTES).let { it - it % channels }
                 if (count <= 0) continue
                 if (samples.size < count) samples = FloatArray(count)
                 val status =
@@ -296,6 +320,82 @@ private suspend fun writeBridge(
             if (!decoded || frame <= fadeFrames || fseek(file, 0L, SEEK_SET) != 0 || !writeWavHeader(file, frame)) {
                 return@withContext null
             }
+            written = frame
+        } finally {
+            // Buffered samples reach the file only on a successful close.
+            if (fclose(file) != 0) written = null
+            if (written == null) {
+                val _ = NSFileManager.defaultManager.removeItemAtPath(destination, error = null)
+            }
+        }
+        written
+    }
+
+/**
+ * Writes a rendered Mix [transition] and the rest of the incoming song after it to [destination]. Both songs are normalized
+ * for a player at [volume], so the samples can exceed full scale. Returns the number of frames written.
+ */
+internal suspend fun renderIosMixBridge(
+    incoming: IosCrossfadeBridgeSource,
+    destination: String,
+    transition: AutomixTransition,
+    outgoingGain: Float,
+    incomingGain: Float,
+    volume: Float,
+): Long? =
+    withLocalAudio(incoming) {
+        writeMixBridge(it, destination, transition, outgoingGain * transition.headroom, incomingGain, volume)
+    }
+
+@OptIn(ExperimentalForeignApi::class)
+private suspend fun writeMixBridge(
+    url: NSURL,
+    destination: String,
+    transition: AutomixTransition,
+    mixGain: Float,
+    songGain: Float,
+    volume: Float,
+): Long? =
+    withContext(Dispatchers.IO) {
+        val file = fopen(destination, "wb") ?: return@withContext null
+        var written: Long? = null
+        try {
+            var frame = 0L
+
+            fun write(
+                samples: FloatArray,
+                from: Int,
+                count: Int,
+            ): Boolean {
+                if (count == 0) return true
+                frame += count / BRIDGE_CHANNELS
+                return samples.usePinned { fwrite(it.addressOf(from), Float.SIZE_BYTES.toULong(), count.toULong(), file) } ==
+                    count.toULong()
+            }
+
+            if (!writeWavHeader(file, 0L)) return@withContext null
+            val pcm = transition.pcm
+            val block = FloatArray(BRIDGE_GAIN_BLOCK_FRAMES * BRIDGE_CHANNELS)
+            for (from in 0 until pcm.size / 2 step block.size) {
+                val count = minOf(block.size, pcm.size / 2 - from)
+                for (i in 0 until count) {
+                    val sample = (pcm[2 * (from + i)].toInt() and 0xff) or (pcm[2 * (from + i) + 1].toInt() shl 8)
+                    block[i] = normalizationBoost(sample / 32768f, mixGain) / volume
+                }
+                if (!write(block, 0, count)) return@withContext null
+            }
+            val resumeFrame = transition.nextStartMs * IOS_CROSSFADE_BRIDGE_SAMPLE_RATE / 1000
+            var skip: Long? = null
+            val decoded =
+                decodePcm(url, transition.nextStartMs / 1000.0, MAX_SONG_SECONDS) { startSeconds, samples, count ->
+                    // Decoding may not start exactly where the blend ends.
+                    val drop = skip ?: (resumeFrame - (startSeconds * IOS_CROSSFADE_BRIDGE_SAMPLE_RATE).roundToLong()).coerceAtLeast(0L)
+                    val dropped = minOf(drop * BRIDGE_CHANNELS, count.toLong()).toInt()
+                    skip = drop - dropped / BRIDGE_CHANNELS
+                    for (i in dropped until count) samples[i] = normalizationBoost(samples[i], songGain) / volume
+                    write(samples, dropped, count - dropped)
+                }
+            if (!decoded || fseek(file, 0L, SEEK_SET) != 0 || !writeWavHeader(file, frame)) return@withContext null
             written = frame
         } finally {
             // Buffered samples reach the file only on a successful close.

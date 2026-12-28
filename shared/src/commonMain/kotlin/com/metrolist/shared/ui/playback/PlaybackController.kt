@@ -145,7 +145,7 @@ interface PlaybackController {
         play(song, songs)
     }
 
-    /** [mixingOrigin] is the playlist whose Mix applies to the queue. Only desktop passes it on; Android screens call PlayerConnection. */
+    /** [mixingOrigin] is the playlist whose Mix applies to the queue. Android screens call PlayerConnection instead. */
     fun playQueueAtGeneration(
         expectedGeneration: Long,
         songs: List<SongItem>,
@@ -155,6 +155,20 @@ interface PlaybackController {
     ) {
         if (explicitPlaybackGeneration == expectedGeneration) playQueue(songs, startIndex, queueTitle)
     }
+
+    /** Queues the songs of a mixed playlist for analysis. */
+    fun analyzeMixing(
+        playlistId: String,
+        songs: List<SongItem>,
+    ) = Unit
+
+    /** Analyzes the pair open in the transition editor before the rest of its playlist. */
+    fun analyzeMixingFirst(
+        playlistId: String,
+        songs: List<SongItem>,
+    ) = Unit
+
+    fun stopAnalyzingMixingFirst(songs: List<SongItem>) = Unit
 
     fun shuffleQueue(
         songs: List<SongItem>,

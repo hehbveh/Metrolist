@@ -93,7 +93,9 @@ import com.metrolist.shared.model.presentCollection
 import com.metrolist.shared.model.sortedForLikedPlaylist
 import com.metrolist.shared.model.sortedForPlaylist
 import com.metrolist.shared.model.sortedForTopPlaylist
+import com.metrolist.shared.playback.automix.Automix
 import com.metrolist.shared.playback.fromPlaylist
+import com.metrolist.shared.playback.mixingQueueOrigin
 import com.metrolist.shared.playback.queuePlaylist
 import com.metrolist.shared.playlist.addSongToStoredPlaylist
 import com.metrolist.shared.playlist.moveSongInLocalPlaylist
@@ -102,6 +104,7 @@ import com.metrolist.shared.settings.ArtistNameAliases
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.HiddenLibraryItems
 import com.metrolist.shared.settings.LibraryFilterType
+import com.metrolist.shared.settings.MixedPlaylists
 import com.metrolist.shared.settings.SavedPlaylistCollectionSorting
 import com.metrolist.shared.settings.SavedPlaylistSongSorting
 import com.metrolist.shared.settings.Settings
@@ -133,6 +136,7 @@ import com.metrolist.shared.ui.components.topPlaylistOrderControlsText
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.menu.SpeedDialPinMenuItem
 import com.metrolist.shared.ui.menu.groupedMenuItemShapes
+import com.metrolist.shared.ui.mixing.TransitionEditorTarget
 import com.metrolist.shared.ui.navigation.NavigationBackHandler
 import com.metrolist.shared.ui.navigation.navigationPopupSource
 import com.metrolist.shared.ui.playback.PlaybackController
@@ -432,6 +436,7 @@ internal fun MobileSongCollectionScreen(
     val isCachedCollection = localPlaylistId == null && type == "cached"
     val isLikedCollection = localPlaylistId == null && type == "liked"
     val isTopCollection = localPlaylistId == null && type == "top100"
+    val mixingPlaylistId = localPlaylistId ?: BuiltinPlaylist.LIKED.id.takeIf { isLikedCollection }
     var topPeriod by remember(type) { mutableStateOf(TopPlaylistPeriod.ALL_TIME) }
     var topDirection by remember(type) { mutableStateOf(SortDirection.DESCENDING) }
     val playlistSortingKey = localPlaylistId?.let { "local:$it" } ?: "special:$type"
@@ -815,6 +820,36 @@ internal fun MobileSongCollectionScreen(
                 }
             val displayedKeys = remember(displayedRows) { displayedRows.mapTo(mutableSetOf()) { it.second } }
 
+            val mixedPlaylistId = mixingPlaylistId?.takeIf { Automix.isSupported && MixedPlaylists.isMixed(it) }
+            if (mixedPlaylistId != null) {
+                LaunchedEffect(
+                    mixedPlaylistId,
+                    baseSongs,
+                    playbackController,
+                ) { playbackController.analyzeMixing(mixedPlaylistId, baseSongs) }
+            }
+            val mixingOrigin =
+                remember(mixedPlaylistId, displayedSongs, baseSongs) { mixingQueueOrigin(mixedPlaylistId, displayedSongs, baseSongs) }
+            var editingTransition by remember(mixingPlaylistId) { mutableStateOf<TransitionEditorTarget?>(null) }
+            editingTransition?.let { target ->
+                MobileTransitionEditorSheet(
+                    target = target,
+                    isCurrent = mixingOrigin != null && displayedSongs.hasTransition(target),
+                    playbackController = playbackController,
+                    onClose = { editingTransition = null },
+                )
+            }
+
+            fun playInOrder(
+                queue: List<SongItem>,
+                startIndex: Int = 0,
+            ) = playbackController.playQueueAtGeneration(
+                playbackController.explicitPlaybackGeneration,
+                queue.fromPlaylist(localPlaylistId, playlist.title),
+                startIndex,
+                mixingOrigin = mixingQueueOrigin(mixingPlaylistId, queue, baseSongs),
+            )
+
             fun playSongs(
                 shuffle: Boolean,
                 selected: List<SongItem>? = null,
@@ -825,9 +860,13 @@ internal fun MobileSongCollectionScreen(
                             selected == null -> queue
                             queue === songs -> selected
                             else -> queue.filter(selected.toSet()::contains)
-                        }.fromPlaylist(localPlaylistId, playlist.title)
+                        }
                     if (tracks.isNotEmpty()) {
-                        if (shuffle) playbackController.shuffleQueue(tracks) else playbackController.play(tracks.first(), tracks)
+                        if (shuffle) {
+                            playbackController.shuffleQueue(tracks.fromPlaylist(localPlaylistId, playlist.title))
+                        } else {
+                            playInOrder(tracks)
+                        }
                     }
                 }
             }
@@ -866,6 +905,11 @@ internal fun MobileSongCollectionScreen(
                     )
                 },
                 playlist = playlist,
+                mixingPlaylistId = mixingPlaylistId,
+                onEditTransition =
+                    mixingOrigin?.takeIf { !selection.active }?.let { origin ->
+                        { from, to -> editingTransition = TransitionEditorTarget(origin, from, to) }
+                    },
                 songs = displayedSongs,
                 artworkSongs = baseSongs,
                 onAddSong = if (localPlaylistId != null) ({ showAddSong = true }) else null,
@@ -888,9 +932,7 @@ internal fun MobileSongCollectionScreen(
                     if (selection.active) {
                         selection.toggle(displayedRows[index].second)
                     } else {
-                        order.clickTrack(displayedSongs, index, selecting = false) { _, queue, target ->
-                            playbackController.playQueue(queue.fromPlaylist(localPlaylistId, playlist.title), target)
-                        }
+                        order.clickTrack(displayedSongs, index, selecting = false) { _, queue, target -> playInOrder(queue, target) }
                     }
                 },
                 onTrackLongClick = { song ->

@@ -25,7 +25,7 @@ object MixingAnalysis {
             SongCacheManager.mixLocalAudio,
         ) { song, urgent ->
             // Only songs about to play or open in the editor are worth a download.
-            (if (urgent) resourceOf(song) else localResourceOf(song))?.let { AutomixSources.file(it) }
+            (if (urgent) resourceOf(song) else localResourceOf(song))?.let { AutomixSources.file(it)?.path }
         }
     }
 

@@ -50,6 +50,7 @@ import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.isVideoSong
 import com.metrolist.shared.model.selectRadioQueueChip
 import com.metrolist.shared.playback.QUEUE_SOURCE_AUTO_MIX
+import com.metrolist.shared.playback.automix.iosCachedSongs
 import com.metrolist.shared.playback.sponsorblock.observeSponsorBlockSkipping
 import com.metrolist.shared.scrobble.ScrobbleManager
 import com.metrolist.shared.settings.ResumeOnOpenMode
@@ -1029,6 +1030,16 @@ internal class IosPlaybackController(
     private var queuedContinuePlayback: Job? = null
     internal var isLocalPlaybackOwner: () -> Boolean = { !castOwnsPlayback && !deviceConnectOwnsPlayback }
 
+    private val mix =
+        IosMixTransitions(
+            scope,
+            player,
+            database,
+            IosMixSongs(audioStorage, iosOpusRemuxSupported),
+            resolve = { song -> resolveAudioResource(song) },
+            isAllowed = { !inListenTogether && !castOwnsPlayback && !deviceConnectOwnsPlayback && repeatMode.value != RepeatMode.ONE },
+        )
+
     init {
         player.playbackCache = audioStorage?.playbackCache
         player.canResumeOnBluetoothConnect = {
@@ -1988,6 +1999,7 @@ internal class IosPlaybackController(
         explicitDeviceRadio = false
         deviceRecommendationsLocked = false
         clearRadioState()
+        mix.origin.value = null
         recommendationsSongsOnly = songsOnly
         isFiniteQueue = queue.isNotEmpty()
         val selectedSong =
@@ -2033,6 +2045,32 @@ internal class IosPlaybackController(
         this.queueTitle.value = queueTitle
         if (songs.size > 1) activeSong?.let { bootstrapRecommendations(it.id) }
     }
+
+    override fun playQueueAtGeneration(
+        expectedGeneration: Long,
+        songs: List<SongItem>,
+        startIndex: Int,
+        queueTitle: String?,
+        mixingOrigin: String?,
+    ) {
+        if (explicitPlaybackGeneration != expectedGeneration) return
+        val previousRequest = requestGeneration
+        playQueue(songs, startIndex, queueTitle)
+        // Unchanged when a Listen Together host or a remote device kept this queue from starting here.
+        if (requestGeneration != previousRequest) mix.origin.value = mixingOrigin
+    }
+
+    override fun analyzeMixing(
+        playlistId: String,
+        songs: List<SongItem>,
+    ) = mix.analysis.enqueue(playlistId, songs)
+
+    override fun analyzeMixingFirst(
+        playlistId: String,
+        songs: List<SongItem>,
+    ) = mix.analysis.focus(playlistId, songs)
+
+    override fun stopAnalyzingMixingFirst(songs: List<SongItem>) = mix.analysis.unfocus(songs)
 
     override fun shuffleQueue(
         songs: List<SongItem>,
@@ -2722,6 +2760,7 @@ internal class IosPlaybackController(
         to: Int,
     ) {
         if (!guestLocked && !interceptDeviceCommand(DcPlaybackCommand(DcPlaybackAction.MOVE, index = from, toIndex = to))) {
+            if (from != to) mix.origin.value = null
             editQueue { move(from, to) }
         }
     }
@@ -2729,6 +2768,7 @@ internal class IosPlaybackController(
     override fun reorderQueue(order: List<Int>): Boolean {
         if (guestLocked) return false
         if (interceptDeviceCommand(DcPlaybackCommand(DcPlaybackAction.REORDER, order = order))) return true
+        if (order.indices.any { order[it] != it }) mix.origin.value = null
         editQueue { reorder(order) }
         return true
     }
@@ -3310,6 +3350,7 @@ internal class IosPlaybackController(
         try {
             val storage = audioStorage ?: return
             storage.cacheSong(song, resource)
+            iosCachedSongs.tryEmit(song.id)
             if (Settings.shared.skipSilence) {
                 storage.getCachedPlaybackResource(song, allowOpusRemux = iosOpusRemuxSupported)?.let {
                     player.analyzeSilenceFromCache(song, it)
@@ -3594,6 +3635,7 @@ internal class IosPlaybackController(
                 radioPlaylistId = currentRadioPlaylistId.takeIf { remote == null },
                 radioParams = currentRadioParams.takeIf { remote == null },
                 radioQueueFinite = remote?.finite ?: isFiniteQueue,
+                mixingOrigin = mix.origin.value?.takeUnless { remote != null || queue.isShuffled },
                 wasPlaying =
                     if (remote !=
                         null
@@ -3776,6 +3818,8 @@ internal class IosPlaybackController(
             val rememberModes = Settings.shared.rememberShuffleAndRepeat
             repeatMode.value = if (rememberModes) repMode else RepeatMode.OFF
             player.restoreQueue(queueSnapshot.forRestore(rememberModes))
+            // Restoring without remembered shuffle can retain a shuffled prefix in the new order.
+            mix.origin.value = jsonElement["mixingOrigin"]?.jsonPrimitive?.contentOrNull?.takeUnless { queueSnapshot.isShuffled }
             isShuffled.value = player.isShuffleEnabled
             if (posMs > 0L) {
                 player.seekTo(posMs)

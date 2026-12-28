@@ -18,6 +18,7 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.decoder.opus.OpusPcmDecoder
+import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
 import com.metrolist.shared.youtube.playback.AndroidContextProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,7 @@ internal actual fun automixPlatform(): AutomixPlatform? {
             val restore = { Process.setThreadPriority(thread, priority) }
             restore
         },
+        cachedSongs = DirectPlaybackCache.completions,
     )
 }
 
@@ -91,20 +93,20 @@ private fun watchCharging(context: Context): Flow<Boolean> {
 private const val PACKETS_PER_BUFFER = 32
 
 internal actual fun decodeAutomixTrack(
-    source: File,
+    source: String,
     sampleRate: Int?,
     window: AutomixWindow,
     isCancelled: () -> Boolean,
-): SongPcm = withDecoderFallback { batch -> checkNotNull(decode(source, sampleRate, null, window, true, batch, isCancelled)) }
+): SongPcm = withDecoderFallback { batch -> checkNotNull(decode(File(source), sampleRate, null, window, true, batch, isCancelled)) }
 
 internal actual fun decodeAutomixMono(
-    source: File,
+    source: String,
     urgent: Boolean,
     isCancelled: () -> Boolean,
 ): MonoPcm =
     withDecoderFallback { batch ->
         val mono = MonoResampler()
-        decode(source, null, mono, AutomixWindow(0.0, Double.MAX_VALUE), urgent, batch, isCancelled)
+        decode(File(source), null, mono, AutomixWindow(0.0, Double.MAX_VALUE), urgent, batch, isCancelled)
         mono.finish()
     }
 

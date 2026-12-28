@@ -391,8 +391,8 @@ internal class DesktopQueueTransitions(
             next = nextResource,
             // The queue keeps the playlist's own song; playback may have swapped it for an audio counterpart with another id.
             pair = { (queue.currentItem() ?: player.currentSong.value)?.let { mixingPair(it.id, next.id) } },
-            outgoingFile = { AutomixSources.file(it) },
-            incomingFile = { AutomixSources.file(nextResource) },
+            outgoingFile = { AutomixSources.file(it)?.path },
+            incomingFile = { AutomixSources.file(nextResource)?.path },
             playbackPosition = player.currentPosition,
             positionMs = { player.currentPosition.value },
             isCurrent = { allowed() && hasCurrentTarget() && player.currentPlaybackInstanceId == instanceId },

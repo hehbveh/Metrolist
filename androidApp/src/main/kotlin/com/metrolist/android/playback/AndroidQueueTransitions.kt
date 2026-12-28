@@ -638,13 +638,14 @@ internal class AndroidQueueTransitions(
                         pair = { mixingPair(origin, from, nextSong) },
                         outgoingFile = { current ->
                             player.currentSong.value?.let {
-                                audioCacheManager.automixSourceFile(it, current)
+                                audioCacheManager.automixSourceFile(it, current)?.path
                             }
                         },
                         incomingFile = {
                             audioCacheManager
                                 .automixSourceFile(nextTrackPreloadSong ?: nextSong, resource, forPlayer = true)
                                 .also { mixSource = it }
+                                ?.path
                         },
                         playbackPosition = player.currentPosition,
                         positionMs = player::getRealtimePositionMs,

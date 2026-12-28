@@ -3919,7 +3919,7 @@ class MusicService :
     /** Background BeatWeave analysis (BPM, key, beats) of the songs in mixed playlists. */
     val mixingAnalysis by lazy {
         Automix.analysisQueue(serviceScope, database.dao(), player.queueState) { song, urgent ->
-            audioCacheManager.automixSourceFile(song, urgent = urgent)
+            audioCacheManager.automixSourceFile(song, urgent = urgent)?.path
         }
     }
 

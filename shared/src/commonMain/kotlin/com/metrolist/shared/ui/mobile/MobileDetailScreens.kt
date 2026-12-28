@@ -69,14 +69,17 @@ import com.metrolist.shared.model.toSongItem
 import com.metrolist.shared.model.withDownloadsPlayable
 import com.metrolist.shared.model.withPlayedUpdate
 import com.metrolist.shared.model.withSavedUpdate
+import com.metrolist.shared.playback.automix.Automix
 import com.metrolist.shared.playback.fromPlaylist
 import com.metrolist.shared.playback.fullArtistShelfQueue
+import com.metrolist.shared.playback.mixingQueueOrigin
 import com.metrolist.shared.playback.queuePlaylist
 import com.metrolist.shared.playlist.PlaylistChanges
 import com.metrolist.shared.playlist.addSongToStoredPlaylist
 import com.metrolist.shared.playlist.moveSongInStoredPlaylist
 import com.metrolist.shared.playlist.removeSongsFromStoredPlaylist
 import com.metrolist.shared.settings.BlockedContent
+import com.metrolist.shared.settings.MixedPlaylists
 import com.metrolist.shared.settings.SavedPlaylistSongSorting
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.AlbumLikeState
@@ -96,6 +99,7 @@ import com.metrolist.shared.ui.components.PopupVisibility
 import com.metrolist.shared.ui.components.SongSelectionControls
 import com.metrolist.shared.ui.components.SongSwipeActions
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.mixing.TransitionEditorTarget
 import com.metrolist.shared.ui.navigation.navigationPopupSource
 import com.metrolist.shared.ui.playback.PlaybackController
 import com.metrolist.shared.ui.playback.listState
@@ -656,18 +660,18 @@ internal fun MobilePlaylistScreen(
                     }
                 }
 
-            fun withOrderedSongs(action: (List<SongItem>) -> Unit) {
+            fun withOrderedSongs(action: (ordered: List<SongItem>, playlistOrder: List<SongItem>) -> Unit) {
                 val loadedValues = playbackValues.takeUnless { page?.hasMore == true }
                 loadRemaining { complete ->
                     val values = loadedValues ?: SongMetadataState.playbackValuesSnapshot(sorting.sort)
-                    action(complete.sortedForPlaylist(sorting.sort, sorting.direction, playbackValues = values))
+                    action(complete.sortedForPlaylist(sorting.sort, sorting.direction, playbackValues = values), complete)
                 }
             }
 
-            fun withPlaybackSongs(action: (List<SongItem>) -> Unit) {
+            fun withPlaybackSongs(action: (ordered: List<SongItem>, playlistOrder: List<SongItem>) -> Unit) {
                 val generation = playbackController.reserveExplicitPlaybackGeneration()
-                withOrderedSongs { ordered ->
-                    if (playbackController.explicitPlaybackGeneration == generation) action(ordered)
+                withOrderedSongs { ordered, playlistOrder ->
+                    if (playbackController.explicitPlaybackGeneration == generation) action(ordered, playlistOrder)
                 }
             }
 
@@ -686,6 +690,17 @@ internal fun MobilePlaylistScreen(
                 }
 
             val bookmark = rememberPlaylistBookmark(playlist, database, scope) { onSwipeFeedback(errorText) }
+
+            fun playInOrder(
+                queue: List<SongItem>,
+                startIndex: Int,
+                playlistOrder: List<SongItem>,
+            ) = playbackController.playQueueAtGeneration(
+                playbackController.explicitPlaybackGeneration,
+                queue.fromPlaylist(playlistId, playlist.title),
+                startIndex,
+                mixingOrigin = mixingQueueOrigin(playlistId, queue, playlistOrder),
+            )
 
             fun withEditablePlaylist(action: () -> Unit) {
                 scope.launch {
@@ -735,6 +750,28 @@ internal fun MobilePlaylistScreen(
                 }
             }
             val displayedSongs = remember(songs, selectionQuery, metadataRevision) { songs.filterForPlaylistSearch(selectionQuery) }
+            val playlistOrder = remember(sourceSongs, blockedVersion) { BlockedContent.filterSongs(sourceSongs) }
+            val mixedPlaylistId = playlistId.takeIf { Automix.isSupported && MixedPlaylists.isMixed(it) }
+            if (mixedPlaylistId != null) {
+                LaunchedEffect(mixedPlaylistId, playlistOrder, playbackController) {
+                    playbackController.analyzeMixing(mixedPlaylistId, playlistOrder)
+                }
+            }
+            val mixingOrigin =
+                remember(
+                    mixedPlaylistId,
+                    displayedSongs,
+                    playlistOrder,
+                ) { mixingQueueOrigin(mixedPlaylistId, displayedSongs, playlistOrder) }
+            var editingTransition by remember(playlistId) { mutableStateOf<TransitionEditorTarget?>(null) }
+            editingTransition?.let { target ->
+                MobileTransitionEditorSheet(
+                    target = target,
+                    isCurrent = mixingOrigin != null && displayedSongs.hasTransition(target),
+                    playbackController = playbackController,
+                    onClose = { editingTransition = null },
+                )
+            }
 
             fun key(song: SongItem) = song.playlistOccurrenceKey(songs.indexOfFirst { it === song }.coerceAtLeast(0))
             val displayedRows =
@@ -783,6 +820,11 @@ internal fun MobilePlaylistScreen(
                     )
                 },
                 playlist = playlist,
+                mixingPlaylistId = playlistId,
+                onEditTransition =
+                    mixingOrigin?.takeIf { !selection.active }?.let { origin ->
+                        { from, to -> editingTransition = TransitionEditorTarget(origin, from, to) }
+                    },
                 songs = displayedSongs,
                 artworkSongs = loadedSongs,
                 isFavorite = bookmark.isBookmarked,
@@ -872,13 +914,14 @@ internal fun MobilePlaylistScreen(
                 onSearchQueryChange = { selectionQuery = it },
                 text = playlistContentText(),
                 onPlayAll = {
-                    withPlaybackSongs { ordered ->
-                        val queue = ordered.filterForPlaylistSearch(selectionQuery).fromPlaylist(playlistId, playlist.title)
-                        queue.firstOrNull { !it.isUnavailable }?.let { playbackController.play(it, queue) }
+                    withPlaybackSongs { ordered, playlistOrder ->
+                        val queue = ordered.filterForPlaylistSearch(selectionQuery)
+                        val first = queue.indexOfFirst { !it.isUnavailable }
+                        if (first >= 0) playInOrder(queue, first, playlistOrder)
                     }
                 },
                 onShuffle = {
-                    withPlaybackSongs { ordered ->
+                    withPlaybackSongs { ordered, _ ->
                         playbackController
                             .shuffleQueue(ordered.filterForPlaylistSearch(selectionQuery).fromPlaylist(playlistId, playlist.title))
                     }
@@ -889,9 +932,9 @@ internal fun MobilePlaylistScreen(
                     if (selection.active) {
                         selection.toggle(displayedRows[index].second)
                     } else {
-                        withPlaybackSongs { queue ->
+                        withPlaybackSongs { queue, playlistOrder ->
                             val target = queue.indexOfPlaylistOccurrence(song)
-                            if (target >= 0) playbackController.playQueue(queue.fromPlaylist(playlistId, playlist.title), target)
+                            if (target >= 0) playInOrder(queue, target, playlistOrder)
                         }
                     }
                 },
@@ -913,7 +956,7 @@ internal fun MobilePlaylistScreen(
                         allSelected = selection.allSelected(displayedKeys),
                         onDone = selection::exit,
                         onSelectAll = {
-                            withOrderedSongs { ordered ->
+                            withOrderedSongs { ordered, _ ->
                                 selection.toggleAll(
                                     ordered.playlistSearchIndices(selectionQuery).mapTo(mutableSetOf()) { index ->
                                         ordered[index].playlistOccurrenceKey(index)

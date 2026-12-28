@@ -17,6 +17,7 @@ internal data class QueuePlaybackState(
     val radioPlaylistId: String? = null,
     val radioParams: String? = null,
     val radioQueueFinite: Boolean = queue.displayedItems.size > 1,
+    val mixingOrigin: String? = null,
     val revision: String? = null,
     val wasPlaying: Boolean = false,
 )

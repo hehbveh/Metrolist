@@ -1,19 +1,19 @@
 package com.metrolist.shared.playback.automix
 
+import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
 import com.metrolist.shared.playback.ffmpeg.FFmpegFrameGrabber
 import org.bytedeco.ffmpeg.global.avutil.AV_SAMPLE_FMT_FLT
 import org.metrolist.beatweave.MixCancelledException
-import java.io.File
 import java.nio.FloatBuffer
 
 internal actual fun automixPlatform(): AutomixPlatform? {
     // Nobody has tested the transitions on the other desktop systems yet.
     if (!System.getProperty("os.name").lowercase().contains("linux")) return null
-    return AutomixPlatform()
+    return AutomixPlatform(cachedSongs = DirectPlaybackCache.completions)
 }
 
 internal actual fun decodeAutomixTrack(
-    source: File,
+    source: String,
     sampleRate: Int?,
     window: AutomixWindow,
     isCancelled: () -> Boolean,
@@ -30,7 +30,7 @@ internal actual fun decodeAutomixTrack(
 }
 
 internal actual fun decodeAutomixMono(
-    source: File,
+    source: String,
     urgent: Boolean,
     isCancelled: () -> Boolean,
 ): MonoPcm {
@@ -41,8 +41,8 @@ internal actual fun decodeAutomixMono(
     return mono
 }
 
-private fun songSeconds(source: File): Double {
-    val grabber = FFmpegFrameGrabber(source.absolutePath)
+private fun songSeconds(source: String): Double {
+    val grabber = FFmpegFrameGrabber(source)
     return try {
         grabber.videoStream = -2
         grabber.start()
@@ -57,7 +57,7 @@ private fun songSeconds(source: File): Double {
 
 /** swresample converts to interleaved float at the requested rate and channel count. */
 private fun decodeFloat(
-    source: File,
+    source: String,
     sampleRate: Int?,
     channels: Int,
     startUs: Long,
@@ -65,7 +65,7 @@ private fun decodeFloat(
     isCancelled: () -> Boolean,
     onSamples: (FloatBuffer, rate: Int) -> Unit,
 ) {
-    val grabber = FFmpegFrameGrabber(source.absolutePath)
+    val grabber = FFmpegFrameGrabber(source)
     try {
         grabber.videoStream = -2
         grabber.sampleFormat = AV_SAMPLE_FMT_FLT

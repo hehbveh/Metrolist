@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.metrolist.beatweave.MixCancelledException
-import java.io.File
 import kotlin.concurrent.thread
 import kotlin.math.roundToLong
 
@@ -44,7 +43,7 @@ internal expect fun requestPreviewFocus(onLost: () -> Unit): (() -> Unit)?
 private class PreviewSong(
     source: MixPreviewSource,
 ) {
-    private val file = File(source.path)
+    private val path = source.path
     val gain = source.gain
     private var decoded: SongPcm? = null
     private var span = 0.0..0.0
@@ -59,7 +58,7 @@ private class PreviewSong(
         decoded?.let { if (from.coerceAtLeast(0.0) >= span.start && to <= span.endInclusive) return it }
         decoded = null
         val window = AutomixWindow.around(from..to, SPARE_SECONDS)
-        return Automix.holdingAnalysis { decodeAutomixTrack(file, rate, window, isCancelled) }.also {
+        return Automix.holdingAnalysis { decodeAutomixTrack(path, rate, window, isCancelled) }.also {
             decoded = it
             span = window.startSeconds!!..to + SPARE_SECONDS
         }

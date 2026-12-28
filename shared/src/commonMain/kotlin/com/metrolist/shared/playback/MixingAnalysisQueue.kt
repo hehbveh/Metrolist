@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -121,7 +120,7 @@ class MixingAnalysisQueue(
             snapshotFlow { Settings.shared.mixedPlaylistsJson }.collect { requests.send { prune() } }
         }
         scope.launch {
-            upNext.map { it.take(2) }.distinctUntilChanged().collect { ids ->
+            upNext.distinctUntilChanged().collect { ids ->
                 requests.send {
                     priority = ids
                     // Now worth a download, which it was not while it only waited in the playlist.
